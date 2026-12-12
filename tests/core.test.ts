@@ -13,6 +13,8 @@ import { groupPlannedTasks } from '../src/renderer/features/tasks/plan-groups';
 import { getMatrixQuadrantUpdates } from '../src/renderer/features/matrix/matrix-utils';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs from 'sql.js';
@@ -25,6 +27,7 @@ import { taskRepo } from '../src/main/db/repositories/tasks.repo';
 import { cleanupImportedSourcePath } from '../src/main/db/repositories/task-attachments.repo';
 import { localDay, selectScope, isTodayTask, needsReschedule } from '../src/renderer/features/tasks/task-selectors';
 import { buildCalendarIndex } from '../src/renderer/features/calendar/calendar-index';
+import { TimeGrid } from '../src/renderer/features/calendar/CalendarGrids';
 import { useTaskStore } from '../src/renderer/features/tasks/store';
 import type { Task } from '../types/models';
 const dataPath = (globalThis as any).__TEST_DATA_PATH__;
@@ -50,6 +53,22 @@ test('日历按天/小时索引，全天不会重复进入午夜格', () => {
   assert.equal(index.get(today)?.hours[0].length, 0);
   assert.equal(index.get(today)?.hours[10][0].id, 'b');
   assert.equal(index.size, 1);
+});
+test('周视图将旧版仅选日期的任务显示在全天，保留明确的 23:59 截止时间并排除未排期任务', () => {
+  // v1.0.2 快速添加只选日期时，将本地日末转成 ISO 字符串保存。
+  const dateOnly = task({ id: 'date-only', dueDate: new Date(2026, 8, 9, 23, 59, 59, 999).toISOString() });
+  const timed = task({ id: 'timed', dueDate: new Date(2026, 8, 9, 23, 59).toISOString() });
+  const index = buildCalendarIndex([dateOnly, timed, task({ id: 'unscheduled' })]);
+  assert.deepEqual(index.get(today)?.allDay, [dateOnly]);
+  assert.deepEqual(index.get(today)?.hours[23], [timed]);
+  assert.equal(index.size, 1);
+
+  const days = Array.from({ length: 7 }, (_, offset) => new Date(2026, 8, 7 + offset));
+  const html = renderToStaticMarkup(createElement(TimeGrid, { days, index, onOpenDay: () => {} }));
+  assert.match(html, /data-all-day="2026-09-09"[^>]*>\s*<button[^>]*data-calendar-task="date-only"/);
+  assert.match(html, /data-hour="23"[^>]*>.*data-calendar-task="timed"/s);
+  assert.equal(html.match(/data-calendar-task=/g)?.length, 2);
+  assert.doesNotMatch(html, /data-calendar-task="unscheduled"/);
 });
 test('增量迁移保留旧任务及截止日期，生成备份并允许重新启动', async () => {
   await initDatabase(dataPath);
